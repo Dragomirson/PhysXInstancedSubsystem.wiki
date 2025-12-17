@@ -1,0 +1,319 @@
+# PhysXInstancedSubsystem — Changelog
+
+This changelog is maintained manually. New releases should be added at the top.
+
+## Table of contents
+- [1.07](#107)
+- [1.06](#106)
+- [1.05](#105)
+- [1.04](#104)
+- [1.03](#103)
+- [1.02](#102)
+- [1.01](#101)
+
+---
+
+## 1.07
+
+### Git commit message
+**Summary:** Fix render-update triggering for PhysX batch instance transforms (UE4.27)
+
+**Description:**
+- Bumped plugin `VersionName` to **1.07**.
+- Ensured PhysX-driven per-instance transform updates correctly invalidate ISM render data by forcing a non-zero `InstanceUpdateCmdBuffer.NumEdits` before `MarkRenderStateDirty()`.
+- Switched from incrementing `NumEdits` to setting it to **1 per batch** to avoid unbounded growth while still triggering the engine’s “instance data changed” path.
+
+### Highlights
+- Fixed UE4.27 render invalidation for **batched** PhysX-driven instance transform updates.
+- Ensures the engine reliably rebuilds ISM instance render data after a batch apply, without relying on non-exported engine symbols.
+
+### What changed
+- **Render update triggering (UE4.27):**
+  - After applying a batch of per-instance transforms, the engine may *not* rebuild instanced render data if it doesn’t detect edits in `InstanceUpdateCmdBuffer`.
+  - Since `FInstanceUpdateCmdBuffer::Edit()` is **not exported** in UE4.27 (calling it from a plugin can fail with `LNK2019`), the fix uses the public field:
+    - Sets `InstanceUpdateCmdBuffer.NumEdits = 1` **once per batch**, then calls `MarkRenderStateDirty()`.
+  - Important: this is intentionally **not** an ever-growing counter. The goal is “non-zero”, not “counting edits”.
+
+### How it works
+`UInstancedStaticMeshComponent` uses `InstanceUpdateCmdBuffer` to decide whether instance render data must be rebuilt. For batched PhysX updates where you write directly into `PerInstanceSMData`, the engine may miss that signal. Forcing `NumEdits` to a non-zero value makes the engine follow its standard “instance data changed” path on the next render-state rebuild.
+
+### Files changed
+- `PhysXInstancedSubsystem.uplugin`
+- `Source/PhysXInstancedSubsystem/Private/Components/PhysXInstancedStaticMeshComponent.cpp`
+
+---
+
+## 1.06
+
+### Git commit message
+**Summary:** Add editor-only billboard icon for APhysXInstancedMeshActor
+
+**Description:**
+- Added an editor-only icon loader that reads `Resources/T_PhysXInstancedMeshActorIcon.png` from the plugin folder, decodes it via `ImageWrapper`, builds a transient `UTexture2D`, and caches it to avoid repeated PNG decode.
+- Added an editor-only `UBillboardComponent` to `APhysXInstancedMeshActor` and assigned the loaded sprite so the actor is easier to spot in the level.
+- Kept runtime behavior unchanged: everything is wrapped in `#if WITH_EDITORONLY_DATA`.
+
+### Highlights
+- Added an **editor-only** billboard + icon for `APhysXInstancedMeshActor` to make the actor easier to identify in a level.
+- No runtime impact: everything is guarded by `#if WITH_EDITORONLY_DATA`.
+
+### What changed
+
+#### Editor-only icon loading
+- Added `LoadPhysXBillboardIcon()` (under `#if WITH_EDITORONLY_DATA`) that:
+  - Locates the plugin directory via `IPluginManager::Get().FindPlugin("PhysXInstancedSubsystem")`.
+  - Loads `Resources/T_PhysXInstancedMeshActorIcon.png` into memory.
+  - Decodes PNG via `ImageWrapper` into **BGRA 8-bit**.
+  - Creates a transient texture via `UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8)`.
+  - Configures it for “icon-like” usage:
+    - `NeverStream = true`
+    - `SRGB = true`
+  - Copies decoded pixels into mip 0, calls `UpdateResource()`.
+  - Caches the resulting texture in a `static TStrongObjectPtr<UTexture2D>` so it is created/decoded only once.
+
+#### Editor-only billboard component
+- In the actor constructor (editor-only):
+  - Creates `UBillboardComponent` as `PhysXBillboard`.
+  - Attaches to `SceneRoot`.
+  - Sets `bHiddenInGame = true` and `SetIsVisualizationComponent(true)`.
+  - Assigns the sprite texture returned by `LoadPhysXBillboardIcon()` (if available).
+
+#### Header change
+- Added an editor-only property:
+  - `UPROPERTY() UBillboardComponent* PhysXBillboard = nullptr;`
+
+### Files changed
+- `Source/PhysXInstancedSubsystem/Private/Actors/PhysXInstancedMeshActor.cpp`
+- `Source/PhysXInstancedSubsystem/Public/Actors/PhysXInstancedMeshActor.h`
+
+### Notes
+- Requires the icon file to exist:
+  - `Resources/T_PhysXInstancedMeshActorIcon.png`
+- Pure editor visualization: does not affect packaged builds or runtime behavior.
+
+---
+
+## 1.05
+
+### Git commit message
+**Summary:** Expose PhysX-aware instanced mesh component API for transform and custom data sync
+
+**Description:**
+- `APhysXInstancedMeshActor`:
+  - In the constructor, explicitly assigns `InstancedMesh->OwningPhysXActor = this` so the component always has a stable back-reference to its owning PhysX instanced actor, even before `BeginPlay`.
+- `UPhysXInstancedStaticMeshComponent`:
+  - Promoted to a PhysX-specific component: updated `UCLASS` to `ClassGroup=(PhysX)`, `BlueprintType`, `Blueprintable` and `BlueprintSpawnableComponent`.
+  - Implemented an explicit constructor that disables built-in per-instance physics and collision by default (`BodyInstance.bSimulatePhysics = false`, `SetCollisionEnabled(NoCollision)`) and reserves four custom data floats per instance to carry flags like “is sleeping” and debug color channels.
+  - Overrode `ShouldCreatePhysicsState()` to always return `false` and left `OnCreatePhysicsState()` / `OnDestroyPhysicsState()` intentionally empty to avoid `UInstancedStaticMeshComponent::CreateAllInstanceBodies()` and keep all rigid bodies owned by the PhysX instanced world subsystem instead of the ISM.
+  - Added:
+    - `RebuildFromPhysXTransforms(const TArray<FTransform>& WorldTransforms)` — bulk rebuild from world-space PhysX transforms.
+    - `UpdateInstanceFromPhysX(int32 InstanceIndex, const FTransform& WorldTransform, bool bTeleport)` — update a single instance from PhysX pose.
+    - `SetInstanceCustomDataFromPhysX(int32 InstanceIndex, const TArray<float>& CustomData)` — push per-instance floats into the ISM custom data buffer via `SetCustomData()`.
+  - Hooked into `OnRegister()` / `OnUnregister()` to automatically cache and clear `OwningPhysXActor` by casting `GetOwner()` to `APhysXInstancedMeshActor`.
+
+### Highlights
+- Turned `UPhysXInstancedStaticMeshComponent` into a dedicated PhysX-aware render component:
+  - Explicitly prevents ISM from creating its own physics bodies.
+  - Adds helpers for bulk transform rebuilds and per-instance transform/custom-data updates driven by the PhysX subsystem.
+
+### Runtime behavior (what this enables)
+This version formalizes the separation of responsibilities:
+- The **world subsystem** owns and simulates all PhysX rigid bodies.
+- The **instanced static mesh component** becomes a controlled rendering transport for:
+  - transforms (bulk rebuild or per-instance updates)
+  - lightweight per-instance custom data (sleep/debug flags, etc.)
+
+---
+
+## 1.04
+
+### Git commit message
+**Summary:** PhysXInstanced: world subsystem, async async-step batching and debug tooling
+
+**Description:**
+- Converted the plugin to a proper world-level subsystem (`UPhysXInstancedWorldSubsystem`) and added CoreRedirects + module/uplugin/Build.cs updates so existing content keeps working after the class rename/refactor.
+- Reworked the public API around `APhysXInstancedMeshActor`: the actor now owns a thin `UPhysXInstancedStaticMeshComponent` for rendering, exposes structured spawn requests/results (`FPhysXSpawnInstanceRequest` / `FPhysXSpawnInstanceResult`) and a simple batch helper `SpawnPhysicsInstancesFromActorBatch()` to create many instances in one call.
+- Introduced a central registration layer in `UPhysXInstancedWorldSubsystem`: `RegisterInstance()` for single entries and `RegisterInstancesBatch()` for bulk registration. Internally both paths share the same `FPhysXInstanceData` storage and can create PhysX bodies in a batched way.
+- Added a per-frame budget for adding new rigid bodies to the PhysX scene (`MaxAddActorsPerFrame`, with Blueprint getters/setters). New bodies are queued and then added to `PxScene` gradually, which removes hard hitches when thousands of instances are spawned in one frame.
+- Implemented a proper async update pipeline: `AsyncPhysicsStep()` now builds a compact job list on the game thread, processes those jobs in `ParallelFor` (toggled via `physxinstanced.AsyncStep.Parallel` / `physxinstanced.AsyncStep.MaxJobsPerFrame`) and applies results in a final pass. Worker lambdas operate only on `FPhysXInstanceData` + cached configs, without touching `UObjects`.
+- Formalized auto-stop and CCD control in data types (`FPhysXInstanceStopConfig` / `FPhysXInstanceCCDConfig`) and exposed high-level helpers on `APhysXInstancedMeshActor` (auto-stop helpers + CCD config). All stop/KillZ/safety decisions are now done inside the async jobs.
+- Updated `FPhysXInstanceData` to track `bWasSleeping`, `SleepTime` and `FallTime`. `AsyncPhysicsStep` skips transform sync for long-sleeping bodies and only updates timers, so “storage” mode can hold a very large number of sleeping instances almost for free on the CPU.
+- Split low-level PhysX access into `PhysXSupportCore` (`GetPhysXSceneFromWorld`) and `PhysXRigidDynamicHelper` (`FPhysXRigidDynamicWrapper`, `CreateRigidDynamicActor`). `FPhysXInstancedBody::CreateFromInstancedStaticMesh()` now builds shapes via these helpers and only uses the global PhysX entry points instead of duplicating engine-specific code.
+- Instrumented the subsystem with a dedicated `stat PhysXInstanced` group: cycle stats for AsyncPhysicsStep phases, body creation, batched registration and job worker, plus counters for total/simulating/sleeping bodies, jobs per frame and instance count.
+- Reworked debug drawing into `FPhysXInstancedDebugDraw` with CVars (`physx.Instanced.DebugDraw*`, max distance, max instances, frame step). Debug shapes are culled by camera distance and hard-clamped by instance count so debug visualization is usable even with tens of thousands of bodies.
+
+### Highlights
+- Consolidated the “instances + PhysX” stack around a proper world-level subsystem.
+- Introduced async-step batching + debug tooling and structured stop/CCD decision-making in the async jobs.
+- Added profiling hooks and safer debug draw at scale.
+
+### How it works (overview)
+The world subsystem owns all bodies and drives a 3-stage update:
+1. Build job list + cache per-actor settings on the game thread.
+2. Evaluate physics state and stop/CCD/safety conditions on worker threads without touching UObjects.
+3. Apply transforms/actions and update stats on the game thread, with minimized render-state invalidation calls.
+
+---
+
+## 1.03
+
+### Git commit message
+**Summary:** Optimize PhysX instanced spawning and async step via batching, multithreaded jobs and deferred scene attachment
+
+**Description:**
+- `APhysXInstancedMeshActor`:
+  - Added a Blueprint helper `SpawnPhysicsInstancesFromActorBatch()` that spawns multiple PhysX-driven instances based on an array of world transforms and returns per-instance `FPhysXSpawnInstanceResult`, preserving input order.
+  - Switched `BuildAndRegisterInstances()` to a batch path: instead of registering each instance one by one, it now collects instance indices and calls `RegisterInstancesBatch()` on the world subsystem, filling `RegisteredInstanceIDs` in the same order.
+  - Extended runtime config: custom KillZ (`bUseCustomKillZ / CustomKillZ / LostInstanceAction`) and a Blueprint auto-stop API (`SetAutoStopEnabled`, `ConfigureAutoStopBasic`, `SetAutoStopAction`, `ConfigureAutoStopSafety`, `GetAutoStopConfig`), so behaviour can be tuned at runtime without touching C++.
+- `UPhysXInstancedWorldSubsystem`:
+  - Marked the subsystem as `Config=Game` and introduced `RegisterInstancesBatch()`, an optimized entry point for mass registration of ISM instances that can create bodies in parallel.
+  - Implemented a deferred “add to PhysX scene” pipeline:
+    - `FPhysXInstanceBody` now has `AddActorToScene(UWorld*)`, which adds `PxRigidDynamic` to the proper `PxScene` and guards against double-add.
+    - Added a `PendingAddActors` queue (`FPendingAddActorEntry`) plus `EnqueueAddActorToScene()` and `ProcessPendingAddActors()` to push new bodies into the scene gradually instead of all in a single frame.
+    - Exposed a per-frame budget `MaxAddActorsPerFrame` with Blueprint accessors `GetMaxAddActorsPerFrame()` / `SetMaxAddActorsPerFrame()`, so projects can trade spawn speed against frame hitches.
+  - Reworked `AsyncPhysicsStep` into a job-based, multithread-friendly pipeline:
+    - Introduced an internal job struct `FPhysXInstanceAsyncStepJob` and a static `TArray GAsyncStepJobs` reused every frame to avoid allocations.
+    - Phase 0 (game thread): scans `Instances`, skips non-simulating or invalid bodies, verifies `InstanceIndex` ranges, and builds a per-actor frame cache (`FActorFrameConfig`) for auto-stop, CCD and KillZ settings to avoid repeated `GetOwner()`/`Cast` calls.
+    - Phase 1 (worker threads): reads Px state (transform, velocities, sleeping flag), updates `SleepTime` / `FallTime`, decides on auto-stop / KillZ / max-distance and whether CCD should be enabled/disabled, and writes the results into the job struct.
+    - Phase 2 (game thread): applies decisions back to ISM components and instance data, updates stats (total/simulating/sleeping), and collects `DirtyComponents` to call `MarkRenderStateDirty()` once per component instead of once per instance.
+  - Improved robustness:
+    - Early-out if `NumBodiesSimulating <= 0`, while still keeping stats in sync.
+    - Skips bodies that are not yet in any PhysX scene (`RigidDynamic->getScene() == nullptr`), resetting timers so they don’t accidentally trigger stop logic before being activated.
+    - Added stricter `InstanceIndex` validation with detailed logs and cleanup (destroy body, clear `bSimulating`, reset timers) when an ISM index goes out of range.
+- Types & body data:
+  - Extended `FPhysXInstanceCCDConfig` with `MaxCCDVelocity` to allow `AutoByVelocity` to work within a configurable speed band instead of a single lower threshold.
+  - Extended `FPhysXInstanceData` with `bWasSleeping` to detect transitions “awake → sleeping” so long-sleeping bodies can skip redundant transform updates. `SleepTime` and `FallTime` remain the basis for auto-stop and safety rules.
+  - Added a `UWorld` forward declaration for `FPhysXInstanceBody::AddActorToScene()` and declared internal multithreaded evaluation helpers (job snapshot structs) to support the new AsyncPhysicsStep pipeline.
+- Debugging & profiling:
+  - Tightened up `physx.Instanced` debug draw: clarified its development-only nature and added CVars for maximum draw distance, maximum instances per frame and frame-step, so debug visualization remains cheap even for tens of thousands of bodies.
+  - Introduced a `PhysXInstanced` stat group and per-operation stats (AsyncPhysicsStep, CreateBody, RegisterInstance, DebugDraw, plus counters for total/simulating/sleeping bodies) that can be inspected via `stat PhysXInstanced`.
+  - Updated `UPhysXInstancedAsyncComponent` to work with `UPhysXInstancedWorldSubsystem` and added consistent module header comments.
+
+### Highlights
+- Optimized mass spawning and async stepping using batching, multithreaded jobs, and deferred scene attachment.
+- Reduced hitches when spawning thousands of instances by spreading PhysX scene attachment across frames.
+
+---
+
+## 1.02
+
+### Git commit message
+**Summary:** Add auto-stop, CCD and spawn APIs to the PhysX instanced world subsystem
+
+**Description:**
+- Plugin / module:
+  - Added CoreRedirect from the old `UPhysXInstancedSubsystem` class name to `UPhysXInstancedWorldSubsystem` in `DefaultPhysXInstancedSubsystem.ini`.
+  - Updated `PhysXInstancedSubsystem.uplugin`: set `SupportURL` to the Discord server, changed `LoadingPhase` to `PreLoadingScreen`, limited platform support to Win64 (denying iOS), and added `PhysicsCore` to `AdditionalDependencies`.
+  - Renamed the module class from `FPhysXInstancedSubsystemModule` to `FPhysXInstancedSubsystem` and updated includes accordingly.
+  - Cleaned up `PhysXInstancedSubsystem.Build.cs` (simplified `PCHUsage` usage and minor formatting).
+- Types & IDs:
+  - Extended `PhysXInstancedTypes` with new enums for auto-stop and CCD control: `EPhysXInstanceStopCondition`, `EPhysXInstanceStopAction`, `EPhysXInstanceCCDMode` and `EPhysXInstanceActorMode`.
+  - Introduced `FPhysXInstanceStopConfig` and `FPhysXInstanceCCDConfig` to describe per-actor auto-stop and CCD behavior, including velocity thresholds, min “stopped” time, max fall time and max distance from the actor.
+  - Added `FPhysXSpawnInstanceRequest` and `FPhysXSpawnInstanceResult` as high-level Blueprint-friendly types for spawning a single PhysX-driven instance via the subsystem.
+  - Reworked `FPhysXInstanceID` into a proper handle with an internal `uint32 UniqueID`, validity checks, equality and `GetTypeHash`.
+  - Added `FPhysXActorID` as an actor-level handle (similar to `FObjectID`) plus `FPhysXActorData` to store weak references to `APhysXInstancedMeshActor` inside the subsystem.
+  - Extended `FPhysXInstanceData` with bookkeeping for `bSimulating`, `SleepTime` and `FallTime` to support auto-stop and “lost body” handling.
+- PhysX instance body / CCD:
+  - Updated `FPhysXInstanceBody::CreateFromInstancedStaticMesh` to query `CCDConfig` from the owning `APhysXInstancedMeshActor` and decide when to enable CCD.
+  - Implemented `EPhysXInstanceCCDMode` behavior:
+    - Off / All / Simulating / StaticLikeStaticMesh, plus AutoByVelocity based on actor’s `MinCCDVelocity`.
+  - Replaced direct `TemplateBodyInstance->bUseCCD` usage with new CCD flags, falling back to the old behavior only when no actor `CCDConfig` is provided.
+  - Wired up `PxRigidBodyFlag::eENABLE_CCD` based on the resolved CCD mode.
+- World subsystem (`UPhysXInstancedWorldSubsystem`):
+  - Renamed and updated all references from PhysXInstancedSubsystem to PhysXInstancedWorldSubsystem and switched includes accordingly.
+  - Implemented `SpawnPhysicsInstance(const FPhysXSpawnInstanceRequest&)` that:
+    - Chooses/creates an owning `APhysXInstancedMeshActor` based on `ActorMode` (AlwaysCreateNew, FindOrCreateByMeshAndMats, UseExplicitActor).
+    - Builds the desired material set (taking into account `bUseOverrideMaterials` and `OverrideMaterials`) for actor matching.
+    - Spawns / reuses an actor, creates an ISM instance, registers it in the subsystem and returns `FPhysXSpawnInstanceResult` with Actor, InstanceIndex, InstanceID and final transform.
+  - Added `ConvertInstanceToStaticStorage` to convert a dynamic PhysX-backed instance into a static storage-only `APhysXInstancedMeshActor`:
+    - Destroys the PhysX body, removes the instance from the subsystem and adds a static ISM instance with collision on a matching storage actor (`bIsStorageActor`).
+  - Reworked `AsyncPhysicsStep` to:
+    - Track total/simulating/sleeping bodies using `FPhysXInstanceData` and `PxRigidDynamic` state.
+    - Apply per-actor `AutoStopConfig` to evaluate stop conditions:
+      - Supports PhysX sleep flag, velocity thresholds, combined SleepOrVelocity / SleepAndVelocity modes.
+      - Accumulates `SleepTime` and executes `EPhysXInstanceStopAction` after `MinStoppedTime`.
+    - Handle “lost” instances via custom KillZ (`bUseCustomKillZ / CustomKillZ` and `LostInstanceAction`).
+    - Enforce safety rules from `FPhysXInstanceStopConfig`: `bUseMaxFallTime / MaxFallTime` and `bUseMaxDistanceFromActor / MaxDistanceFromActor`.
+    - Respect actor `CCDConfig.AutoByVelocity` by toggling `PxRigidBodyFlag::eENABLE_CCD` on high-speed bodies.
+  - Exposed and/or refined Blueprint API for instances:
+    - `SpawnPhysicsInstance`, `ConvertInstanceToStaticStorage`.
+    - `SetInstancePhysicsEnabled / IsInstancePhysicsEnabled`.
+    - Per-instance gravity toggle, forces/impulses, `PutInstanceToSleep / WakeInstanceUp`.
+    - Random instance helpers: `GetRandomInstanceID` and `GetRandomInstanceForComponent`.
+    - Utility functions for mapping between components, indices and `FPhysXInstanceID`.
+- `APhysXInstancedMeshActor`:
+  - Switched includes to “Actors/”, “Components/” and “Types/” paths and updated module header (copyright + Discord).
+  - Added `UPhysXInstancedStaticMeshComponent` as a dedicated ISM component with most configuration moved to the actor.
+  - Introduced per-actor runtime handles:
+    - `PhysXActorID` – the actor-level handle stored in the subsystem.
+    - `RegisteredInstanceIDs` – array of `FPhysXInstanceID` for all ISM instances registered via `BuildAndRegisterInstances`.
+  - Exposed additional configuration:
+    - `ShapeCollisionOffset`, grid spawn settings (GridRows, GridColumns, GridLayers, spacing).
+    - Instance mass and damping overrides (InstanceMassInKg, InstanceLinearDamping, InstanceAngularDamping).
+    - InstanceShapeType and optional OverriddenCollisionMesh.
+    - Override materials and `bOverrideInstanceMaterials` for ISM.
+    - `bInstancesUseGravity`, `bDisableISMPhysics`, `bStorageOnly`, `bIsStorageActor` and `bInstancesCastShadow`.
+    - `AutoStopConfig` (`FPhysXInstanceStopConfig`), `CCDConfig` (`FPhysXInstanceCCDConfig`).
+    - Optional custom KillZ with `LostInstanceAction`.
+  - Implemented `ApplyInstanceMaterials` and grid transform generation, called from construction / editor changes and `BuildAndRegisterInstances`.
+  - Implemented registration with the world subsystem:
+    - On BeginPlay, optionally auto-builds and registers all instances and registers the actor itself (`PhysXActorID`).
+    - On EndPlay, unregisters the actor and all instances from the subsystem.
+  - Added runtime Blueprint API:
+    - Auto-stop configuration:
+      - `SetAutoStopEnabled`, `ConfigureAutoStopBasic`, `SetAutoStopAction`, `ConfigureAutoStopSafety`, `GetAutoStopConfig`.
+    - Index-based instance control:
+      - `SetInstancePhysicsEnabled(int32 InstanceIndex, bool bEnable)` and `SetAllInstancesPhysicsEnabled`.
+      - `SetInstanceGravityEnabledByIndex / IsInstanceGravityEnabledByIndex`.
+      - `SetInstanceLinearVelocityByIndex / GetInstanceLinearVelocityByIndex`.
+      - `SetInstanceAngularVelocityByIndex / GetInstanceAngularVelocityByIndex`.
+      - `DisableInstanceAndDestroyBody` (force destroy body for a specific instance index).
+    - ID helpers:
+      - `GetInstanceCount`, `GetInstanceIDByIndex`, `GetInstanceNumericIDByIndex`.
+      - `GetRandomInstanceID` (with optional “only simulating” flag).
+      - `GetInstanceIDFromSubsystemByIndex` for resolving IDs directly from the subsystem.
+      - `GetPhysXActorID / GetPhysXActorNumericID` for actor-level handle queries.
+    - Spawn helper:
+      - `SpawnPhysicsInstanceFromActor`, which builds `FPhysXSpawnInstanceRequest` using the actor’s mesh/materials and forwards it to the world subsystem.
+- Debug draw & stats:
+  - Reworked `FPhysXInstancedDebugDraw`:
+    - Switched to including `Debug/PhysXInstancedDebugDraw.h` and forward-declared `UWorld`.
+    - Implemented `Draw(World, Instances)` with:
+      - CVars for enable/disable, frame step, maximum instances per frame and max distance.
+      - Camera-based distance culling and shape-type specific debug geometry:
+        `PxBoxGeometry`, `PxSphereGeometry`, `PxCapsuleGeometry`, plus simple proxy boxes for convex/triangle meshes.
+  - Added `PhysXInstancedStats.{h,cpp}`:
+    - Declared a new “PhysXInstanced” stat group.
+    - Defined cycle stats for AsyncPhysicsStep, body creation, instance registration and debug draw.
+    - Added counters for total bodies, simulating bodies and sleeping bodies, updated from AsyncPhysicsStep.
+- Helpers / core:
+  - Centralized `GetPhysXSceneFromWorld(UWorld*)` implementation in `PhysXSupportCore.{h,cpp}` using PhysicsCore’s `FPhysScene` and `GetPxScene()`.
+  - Simplified `PhysXInstancedHelpers` to forward to `GetPhysXSceneFromWorld` in `PhysXSupportCore` instead of maintaining a duplicate implementation.
+  - Updated includes and file structure to consistently use the `Actors/`, `Components/`, `Debug/`, `Subsystems/` and `Types/` folder layout, plus unified header comments and Discord link across the module.
+
+### Highlights
+- Introduced a proper **world subsystem** (`UPhysXInstancedWorldSubsystem`) and migrated the plugin to it with CoreRedirects for compatibility.
+- Added formal, per-actor **Auto-Stop** and **CCD** configuration with runtime/Blueprint controls.
+- Implemented high-level **spawn APIs** (single instance spawn request/result) and conversion to static storage.
+- Added robust debug drawing and a dedicated `stat PhysXInstanced` profile group.
+
+### Runtime overview (what’s new)
+- Spawning a PhysX-driven instance goes through `SpawnPhysicsInstance(FPhysXSpawnInstanceRequest)` and returns a `FPhysXSpawnInstanceResult` (Actor, InstanceIndex, InstanceID, final transform).
+- `AsyncPhysicsStep` evaluates auto-stop, KillZ and safety rules using per-instance timers (`SleepTime`, `FallTime`) and per-actor configs (`AutoStopConfig`, `CCDConfig`).
+- `ConvertInstanceToStaticStorage` supports converting simulated bodies into storage-only ISM instances on a dedicated storage actor.
+
+---
+
+## 1.01
+
+### Added
+- Debug visualization for PhysX capsule shapes (toggleable via console variable).
+
+### Fixed
+- Capsule debug drawing alignment and PhysX halfHeight → Unreal capsule height mapping to match real collision.
+
+### Changed
+- Capsule shape creation now prefers a simple capsule (Sphyl) from the mesh `BodySetup` when available; otherwise fits a capsule to mesh bounds along the major axis.
+- Added `ShapeCollisionOffset` on `APhysXInstancedMeshActor` to fine-tune collision capsule placement independently of the visual mesh.
+- Added `InstanceStaticMesh` property in the **Phys X Instance** category and synchronized it to the component in `OnConstruction`.
+- Cleaned up actor details panel categories to keep **Rendering** and **Phys X Instance** as primary sections.
