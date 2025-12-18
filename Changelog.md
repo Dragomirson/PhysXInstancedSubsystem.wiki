@@ -3,6 +3,7 @@
 This changelog is maintained manually. New releases should be added at the top.
 
 ## Table of contents
+- [1.08](#107)
 - [1.07](#107)
 - [1.06](#106)
 - [1.05](#105)
@@ -10,6 +11,77 @@ This changelog is maintained manually. New releases should be added at the top.
 - [1.03](#103)
 - [1.02](#102)
 - [1.01](#101)
+
+---
+
+## 1.08
+
+### Git commit message
+**Summary:** Refine storage collision, pending-add queue and lifetime stats in PhysX instanced subsystem
+
+**Description:**
+- Plugin:
+  - Bumped plugin `VersionName` from **1.07** to **1.08**.
+- `APhysXInstancedMeshActor`:
+  - Added a unified `ApplyCollisionSettings()` helper that configures `InstancedMesh` physics, collision and navigation based on `bStorageOnly`, `bDisableISMPhysics`, `InstancesCollisionProfile`, `StorageCollisionProfile`, `StorageCollisionEnabled`, `bInstancesAffectNavigation` and `bStorageInstancesAffectNavigation`.
+  - `OnConstruction` now:
+    - Uses `SetCollisionProfileName()` on `InstancedMesh` instead of writing to `BodyInstance` directly, so ISM collision and navigation are both driven by the selected profile.
+    - For storage-only actors, prefers `StorageCollisionProfile` (when set), otherwise falls back to `InstancesCollisionProfile`, and applies `StorageCollisionEnabled` + `bStorageInstancesAffectNavigation`.
+  - `BeginPlay` mirrors the same logic at runtime:
+    - Always calls `SetSimulatePhysics(false)` on `InstancedMesh` for storage actors.
+    - Applies `StorageCollisionProfile` / `InstancesCollisionProfile` via `SetCollisionProfileName()` and chooses `StorageCollisionEnabled` / `bStorageInstancesAffectNavigation` or `bInstancesAffectNavigation` depending on the `bStorageOnly` / `bDisableISMPhysics` combination.
+- `UPhysXInstancedWorldSubsystem` – storage & conversion:
+  - `SpawnPhysicsInstance` now completely ignores actors with `bIsStorageActor` or `bStorageOnly` when searching for a dynamic owner, so storage-only actors are never reused for dynamic spawns.
+  - `ConvertInstanceToStaticStorage()` was hardened:
+    - Requires `InstanceOverrideMaterials` arrays on source and storage actors to have the same length (otherwise aborts conversion).
+    - Marks the storage actor as both `bStorageOnly` and `bIsStorageActor` when created for storage mode.
+    - Uses `SetCollisionProfileName()` on the storage ISM (`StorageCollisionProfile` or `InstancesCollisionProfile`) instead of writing to `BodyInstance`.
+    - When hiding the source visual instance, does **not** remove it from the ISM; instead invalidates the corresponding entry in `RegisteredInstanceIDs` (by index or value) while keeping the ISM instance index stable.
+  - `EPhysXInstanceStopAction::ConvertToStorage` inside `AsyncPhysicsStep` now:
+    - Calls `ConvertInstanceToStaticStorage(ID, /*bCreateStorageActorIfNeeded=*/true)` on the game thread.
+    - On success, treats `JobData.Data` / `ISMC` / `RigidDynamic` as invalid and exits the lambda immediately.
+    - Falls back to destroying the body and clearing `bSimulating` if conversion fails.
+- `UPhysXInstancedWorldSubsystem` – queues, indices & stats:
+  - Added a cached `CachedWorld` (`TWeakObjectPtr<UWorld>`) and `PendingAddActorsHead` index, initialized in `Initialize()` and cleared in `Deinitialize()`, to avoid repeated `GetWorld()` calls and expensive `RemoveAt(0)` operations on the pending-add queue.
+  - Extended `FPendingAddActorEntry` with a cached `World` pointer and reworked `EnqueueAddActorToScene()` / `ProcessPendingAddActors()`:
+    - Each entry caches `InstancedMesh->GetWorld()` once at enqueue time.
+    - `ProcessPendingAddActors()` advances a sliding window over the queue using `PendingAddActorsHead + MaxAddActorsPerFrame`, and periodically compacts or resets the array when the head reaches the end or the array grows too large.
+    - Skips entries whose cached `World` no longer matches the subsystem’s `CachedWorld`, so actors from dead worlds are ignored safely.
+  - Reworked `FixInstanceIndicesAfterRemoval()`:
+    - Now receives both `RemovedIndex` and the pre-removal `OldLastIndex`.
+    - Early-outs if the removed instance was already the last one.
+    - Otherwise only rewrites entries whose `InstanceIndex == OldLastIndex` for the same ISM component, mirroring the ISM “swap-with-last” behaviour without touching the rest of the mapping.
+  - Added `NumBodiesLifetimeCreated` (`uint64`) as a lifetime counter for all PhysX bodies created by the subsystem:
+    - Reset in `Initialize()`, incremented in `RegisterInstance()`, `RegisterInstancesBatch()` and `SetInstancePhysicsEnabled()` whenever a new body is created.
+    - Exposed as `STAT_PhysXInstanced_BodiesLifetimeCreated` and updated both in the early-out path (when there are no simulating bodies) and at the end of `AsyncPhysicsStep()`.
+  - `RegisterInstancesBatch()` now initializes `NewData.bWasSleeping = false` for all newly registered instances so sleep-tracking starts from a clean state.
+
+### Highlights
+- Clearly separates **dynamic** vs **storage-only** actors at both the actor and subsystem level:
+  - Storage actors get their own collision profiles, nav flags and physics settings.
+  - Dynamic spawns never accidentally attach to storage actors.
+- Makes **ConvertToStorage** a first-class, robust path:
+  - Validates override materials, configures storage collision, and preserves ISM indices while invalidating instance IDs.
+- Improves **pending-add** performance and robustness:
+  - Sliding-window queue with cached `World` pointers avoids unnecessary allocations and safely skips actors from destroyed worlds.
+- Adds a **lifetime bodies counter** (`NumBodiesLifetimeCreated`) for better insight into how many PhysX bodies passed through the subsystem over time.
+
+### What changed (overview)
+1. **Actor side**  
+   `APhysXInstancedMeshActor` now has a single source of truth (`ApplyCollisionSettings()`) for configuring physics/collision/navigation on the ISM component, with special handling for storage-only actors. Both construction and runtime setup funnel through this helper, which fixes edge cases where storage actors behaved like half-disabled dynamic ones.
+
+2. **Subsystem side**  
+   The world subsystem treats storage-only actors as a separate population:
+   - They are skipped when choosing an owner for new dynamic bodies.
+   - Conversion to storage (`ConvertInstanceToStaticStorage`) is stricter (materials, flags, collision profile) and preserves ISM instance indices, only invalidating logical instance IDs.
+   - The pending-add queue is now efficient at scale and resilient to world teardown, and `NumBodiesLifetimeCreated` tracks how many bodies have ever been created, not just how many exist right now.
+
+### Files changed
+- `PhysXInstancedSubsystem.uplugin`
+- `Source/PhysXInstancedSubsystem/Public/Actors/PhysXInstancedMeshActor.h`
+- `Source/PhysXInstancedSubsystem/Private/Actors/PhysXInstancedMeshActor.cpp`
+- `Source/PhysXInstancedSubsystem/Public/Subsystems/PhysXInstancedWorldSubsystem.h`
+- `Source/PhysXInstancedSubsystem/Private/Subsystems/PhysXInstancedWorldSubsystem.cpp`
 
 ---
 
