@@ -3,7 +3,7 @@
 This changelog is maintained manually. New releases should be added at the top.
 
 ## Table of contents
-- [1.08](#107)
+- [1.08](#108)
 - [1.07](#107)
 - [1.06](#106)
 - [1.05](#105)
