@@ -3,6 +3,7 @@
 This changelog is maintained manually. New releases should be added at the top.
 
 ## Table of contents
+- [1.09](#109)
 - [1.08](#108)
 - [1.07](#107)
 - [1.06](#106)
@@ -13,6 +14,41 @@ This changelog is maintained manually. New releases should be added at the top.
 - [1.01](#101)
 
 ---
+
+## 1.09
+
+### Git commit message
+**Summary:** PhysXInstanced: fix async active-actor filtering, wake up newly added simulating bodies and avoid redundant mesh sync
+
+**Description:**
+- `APhysXInstancedMeshActor`:
+  - `OnConstruction` now only calls `InstancedMesh->SetStaticMesh(InstanceStaticMesh)` when `InstanceStaticMesh` is non-null **and** different from the current static mesh, avoiding redundant mesh assignment on every reconstruction and preserving meshes that may have been set directly on the component.
+- `UPhysXInstancedWorldSubsystem` – `AsyncPhysicsStep`:
+  - Changed the early-out condition from “no simulating bodies” to “no instances at all”: `AsyncPhysicsStep` now runs as long as there is at least one registered instance, even if all bodies are currently sleeping. Stats (`BodiesTotal`, `BodiesSimulating`, `BodiesSleeping`, `InstancesTotal`) are explicitly reset to `0` only when there are no instances at all.
+  - Tightened active-actor filtering: `bUseActiveActorFilter` is now enabled only when `ActiveActorsSet` is non-empty and a valid `PxScenePtr` is available, and the filter is applied only if `RigidDynamic->getScene() == PxScenePtr`. If the body belongs to a different scene (e.g. sync vs async), `ActiveActorsSet` is ignored and the body is treated as active.
+- `UPhysXInstancedWorldSubsystem` – `ProcessPendingAddActors`:
+  - After calling `Body.AddActorToScene()`, the subsystem now force-starts simulation for bodies that were registered as simulating:
+    - Looks up the underlying `PxRigidDynamic`,
+    - Clears `PxActorFlag::eDISABLE_SIMULATION`,
+    - Clears `PxRigidBodyFlag::eKINEMATIC`,
+    - Calls `wakeUp()`.
+  - This fixes Manual/Grid spawned bodies that could previously enter the scene in a sleeping or disabled state and never start simulating despite `bSimulating = true` on the instance.
+
+### Highlights
+- Fixes a critical edge case where **manually / grid-spawned bodies** could be added to the PhysX scene in a disabled/sleeping state and never start simulating, even though the subsystem considered them `bSimulating = true`.
+- Makes the **ActiveActors filtering** safe when using multiple PhysX scenes (sync vs async): bodies in a different scene are no longer accidentally culled by a mismatched `ActiveActorsSet`.
+- Ensures `AsyncPhysicsStep` continues to run as long as there are instances, so statistics and timers remain correct even when **all bodies are sleeping**.
+- Reduces construction-time overhead and avoids unintended overrides by only reassigning the static mesh to `InstancedMesh` when it has actually changed.
+
+### What changed (overview)
+1. **Actor side**  
+   `APhysXInstancedMeshActor::OnConstruction` became less aggressive: it respects any mesh that might have been set directly on the component, and only calls `SetStaticMesh()` when `InstanceStaticMesh` is valid and differs from the current value. This prevents unnecessary mesh reassignments during reconstruction and keeps the actor friendlier to external/editor setup.
+
+2. **Subsystem side (async step & scene attach)**  
+   The world subsystem now:
+   - Treats `AsyncPhysicsStep` as active whenever there is at least one instance, not just when some bodies are simulating, which keeps stats and timing logic in sync for fully sleeping worlds.
+   - Uses a stricter `ActiveActorsSet` filter that only applies when the body is in the same `PxScene` as the filtered set, so sync/async scenes don’t interfere with each other.
+   - After adding a body to the scene in `ProcessPendingAddActors`, explicitly enables simulation and wakes up any instance that is marked as simulating, so newly registered Manual/Grid bodies reliably start moving once they hit the PhysX scene.
 
 ## 1.08
 
