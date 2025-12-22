@@ -3,6 +3,7 @@
 This changelog is maintained manually. New releases should be added at the top.
 
 ## Table of contents
+- [1.10](#110)
 - [1.09](#109)
 - [1.08](#108)
 - [1.07](#107)
@@ -12,6 +13,39 @@ This changelog is maintained manually. New releases should be added at the top.
 - [1.03](#103)
 - [1.02](#102)
 - [1.01](#101)
+
+## 1.10
+
+### Git commit message
+**Summary:** Add PxActor userData mapping, storage↔dynamic conversion and deferred force/query tasks for PhysX instanced bodies
+
+**Description:**
+- Added per-instance PxActor `userData` binding via `FPhysXInstanceUserData` and `UserDataByID` so each PhysX rigid actor can be resolved back to a stable `FPhysXInstanceID`. The subsystem now sets/clears this user data whenever bodies are created, queued for scene insertion or destroyed.
+- Introduced a slot-mapping layer (`FPhysXInstanceSlotKey` + `InstanceIDBySlot`) with helpers to add/remove/rebuild mappings and a robust `RemoveInstanceByID()` path that works correctly for both compacting `RemoveInstance` and UE5’s `RemoveAtSwap` behaviour.
+- Reworked `ConvertInstanceToStaticStorage()` so it keeps the same `FPhysXInstanceID` and re-binds it to the storage ISM component/index instead of unregistering the instance; added the inverse operation `ConvertStorageInstanceToDynamic()` that moves a storage instance to a dynamic actor and creates a new PhysX body.
+- Added a deferred per-instance task queue (`FPhysXInstanceTask`) with a per-frame budget, and refactored `AddImpulseToInstance`, `AddForceToInstance`, `PutInstanceToSleep` and `WakeInstanceUp` (plus their Advanced variants) to enqueue tasks that are executed only after the body exists and is inserted into a PhysX scene. Storage-owned instances can optionally be auto-converted to dynamic before the task is applied.
+- Implemented `AddRadialImpulse()` that gathers all instances in radius (optionally including storage), computes per-instance impulses and enqueues them as tasks; integrated optional debug drawing controlled by a new `EPhysXInstancedQueryDebugMode` enum.
+- Added high-level query helpers for instanced bodies: PhysX-only raycast (`RaycastPhysXInstanceID`), hybrid raycast that also sees storage (`RaycastInstanceID`), PhysX sweep (`SweepSphereInstanceID`) and mixed overlap (`OverlapSphereInstanceIDs`), all with optional debug visualization.
+- Hardened instance queries and removal: `IsInstanceValid`, `GetInstanceInfo`, `FindNearestInstanceAdvanced` and the new removal/conversion paths now validate component lifetime and instance indices, rebuild slot mappings when needed and can auto-destroy empty storage actors.
+- Improved pending-add handling by caching `World` in `FPendingAddActorEntry`, using a sliding-window queue with compaction, and ensuring userData setup and wake-up for simulating bodies when they finally enter the PhysX scene.
+
+### Highlights
+- Adds a **stable link** from PhysX rigid actors back to `FPhysXInstanceID` via `PxActor::userData`, so raw PhysX hits/overlaps/sweeps can be mapped directly to subsystem/Blueprint instance handles.
+- Introduces a **robust slot-mapping layer** between `(ISM component, InstanceIndex)` and `FPhysXInstanceID`, with a unified `RemoveInstanceByID()` path that stays correct even when ISM uses compacting removal or swap-with-last behaviour.
+- Makes **dynamic ↔ storage conversion** a pair of first-class operations: `ConvertInstanceToStaticStorage()` preserves the instance handle and rebinds it to a storage ISM, while `ConvertStorageInstanceToDynamic()` performs the inverse move and creates a new PhysX body.
+- Refactors forces/impulses and sleep/wake into **deferred per-instance tasks** that only execute once the body exists and is inserted into a `PxScene`, fixing edge cases where impulses on freshly spawned or pending-add bodies were silently lost.
+- Adds **radial impulse** and a richer **query API** (raycast, sphere sweep, sphere overlap, nearest-instance search) with optional debug drawing modes to help target and visualize instanced bodies in gameplay logic.
+- Tightens **validation and cleanup** around instance queries, conversions and storage actors, reducing the risk of stale pointers, out-of-range indices and orphaned storage-only actors.
+
+### What changed (overview)
+1. **PhysX userData + ID/slot mapping**  
+   The subsystem now owns a small `FPhysXInstanceUserData` object per body, stored in `PxRigidActor::userData` and pointing at a stable `FPhysXInstanceID`. At the same time, it tracks a bidirectional mapping between `(InstancedMesh, InstanceIndex)` and `FPhysXInstanceID` via `FPhysXInstanceSlotKey` and `InstanceIDBySlot`. Any path that removes, converts or reindexes instances keeps both userData and slot mappings in sync, so PhysX → ID → ISM resolution is reliable.
+
+2. **Storage conversion and deferred tasks**  
+   `ConvertInstanceToStaticStorage()` no longer unregisters the instance: instead it rebinds the same ID to a storage ISM index with collision, while `ConvertStorageInstanceToDynamic()` moves that visual instance back onto a dynamic actor and creates a new body. Forces, impulses and sleep/wake operations are now expressed as `FPhysXInstanceTask` entries processed each tick under a per-frame budget, optionally auto-converting storage instances to dynamic and waiting for scene insertion before touching PhysX.
+
+3. **Queries and debug visualization**  
+   New helpers like `RaycastPhysXInstanceID`, `RaycastInstanceID`, `SweepSphereInstanceID` and `OverlapSphereInstanceIDs` make it easy to find and interact with instanced bodies directly from gameplay or Blueprints. They can operate on pure PhysX, on mixed PhysX+storage, and support configurable debug modes that draw rays, sweeps and hit markers together with resolved instance IDs, which greatly simplifies tuning and debugging complex scenes.
 
 ---
 
