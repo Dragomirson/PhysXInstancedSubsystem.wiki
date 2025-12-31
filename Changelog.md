@@ -59,7 +59,7 @@ This changelog is maintained manually. New releases should be added at the top.
 
 You can configure default lifetime per `APhysXInstancedMeshActor` in the Details panel:
 
-![Lifetime defaults on PhysXInstancedMeshActor](doc/Images/PhysXInstanced_1_11_LifetimeDefaults.png)
+![Lifetime_defaults_on_PhysXInstancedMeshActor](https://github.com/Dragomirson/PhysXInstancedSubsystem/blob/main/doc/Images/PhysXInstanced_1_11_LifetimeDefaults.png)
 
 - **Enable Lifetime** → `bEnableLifetime`
 - **Default Life Time Seconds** → `DefaultLifeTimeSeconds`
