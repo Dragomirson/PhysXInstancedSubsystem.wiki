@@ -3,6 +3,7 @@
 This changelog is maintained manually. New releases should be added at the top.
 
 ## Table of contents
+- [1.11](#111)
 - [1.10](#110)
 - [1.09](#109)
 - [1.08](#108)
@@ -13,6 +14,47 @@ This changelog is maintained manually. New releases should be added at the top.
 - [1.03](#103)
 - [1.02](#102)
 - [1.01](#101)
+
+## 1.11
+
+### Git commit message
+**Summary:** Add per-instance lifetime (TTL), instance events and process pipeline to PhysX instanced subsystem
+
+**Description:**
+- Bumped plugin `VersionName` to **1.11**.
+- Introduced a lightweight process pipeline (`FPhysXISProcessManager` + default processes) that runs add-to-scene, instance tasks, async physics compute, stop actions/CCD, transform sync and lifetime handling in well-defined phases instead of everything being hard-wired into `AsyncPhysicsStep`.
+- Extended `FPhysXInstanceData` and the spawn path with lifetime properties (`bLifetimeEnabled`, `LifetimeDuration`, `LifetimeStartSeconds`, `LifetimeAction`) plus per-spawn overrides in `FPhysXSpawnInstanceRequest`, and added per-actor defaults (`bEnableLifetime`, `DefaultLifeTimeSeconds`, `DefaultLifetimeAction`) with a BP helper `ApplyActorLifetimeDefaults()` to push those defaults into already registered instances.
+- Implemented a dedicated lifetime process backed by a small min-heap of expiration records and an adjustable per-tick budget (`MaxLifetimeExpirationsPerTick`): when TTL expires, the subsystem runs the configured `EPhysXInstanceStopAction` (disable simulation, destroy body, remove instance, convert to storage, etc.) through the same internal stop-action pipeline used by auto-stop.
+- Added an opt-in instance event layer on `APhysXInstancedMeshActor`: a bitmask `InstanceEventMask`, multicast delegates for pre/post remove/convert/physics events, and the `UPhysXInstanceEvents` interface so C++/Blueprint code can react to instance lifecycle and physics toggles without touching the core subsystem.
+- Centralised owner-level physics overrides in `ApplyOwnerPhysicsOverrides()` so mass, damping and related settings from `APhysXInstancedMeshActor` are applied consistently both when bodies are created and when simulation is re-enabled.
+- Hardened storage↔dynamic conversion and removal logic: `ConvertStorageInstanceToDynamic()` now correctly uses the target actor/component, keeps slot mapping in sync and cleanly rolls back on failure; `RemoveInstanceByID()` always fires post-events (success or failure) and uses a safe world-space transform snapshot.
+- Tightened internal helpers (slot mapping fixes, pending-add invalidation, lifetime heap serials, typed instance-task handlers) to avoid stale entries and double-processing of removed instances while keeping the external API surface intact.
+
+### Highlights
+- Adds a proper **process pipeline** around the PhysX instanced world subsystem, so add-to-scene, force/impulse tasks, async jobs, stop actions, transform sync and TTL are executed in a stable, debuggable order instead of being woven into one monolithic tick.
+- Introduces a per-instance **lifetime (TTL)** system with actor defaults and per-spawn overrides, driving existing `EPhysXInstanceStopAction` logic so expired bodies can auto-disable, auto-destroy or auto-convert into storage without custom game code.
+- Provides an **instance event layer** (bitmask + delegates + interface) that lets gameplay/Blueprint code subscribe to pre/post remove, convert and physics events for specific actors, while the core subsystem stays decoupled and engine-agnostic.
+- Improves **robustness** of storage↔dynamic conversion, removal and task processing: slot mappings stay consistent with ISM indices, pending-add and lifetime heaps do not hold on to dead IDs, and instance tasks are executed through a typed handler table with a clear per-frame budget.
+
+### What changed (overview)
+1. **Process pipeline instead of a monolithic async step**  
+   `UPhysXInstancedWorldSubsystem` now uses an internal process manager to drive a sequence of steps each tick:  
+   - enqueue and insert new bodies into the PhysX scene;  
+   - process queued instance tasks (forces, impulses, sleep/wake);  
+   - run async physics compute jobs;  
+   - evaluate stop rules and CCD toggles;  
+   - sync transforms back to ISM components in batches;  
+   - handle lifetime expirations.  
+   This keeps async work structured and makes it easier to extend the subsystem with new processes later.
+
+2. **Lifetime (TTL) as a first-class feature**  
+   Instances can opt into lifetime via actor defaults or per-spawn overrides. A dedicated lifetime process maintains a heap of expiration timestamps and, within `MaxLifetimeExpirationsPerTick`, runs the chosen `EPhysXInstanceStopAction` through the same internal stop-action handlers used by auto-stop and safety rules. This allows scenes with high instance churn to clean themselves up without manual bookkeeping.
+
+3. **Instance events and owner-driven physics settings**  
+   `APhysXInstancedMeshActor` now exposes `InstanceEventMask` and multicast delegates (plus `UPhysXInstanceEvents`) so gameplay code can listen to lifecycle and physics events in a controlled way. At the same time, `ApplyOwnerPhysicsOverrides()` centralises how mass/damping and related overrides are applied to PhysX bodies, ensuring consistent behaviour whether bodies are created for the first time or reactivated after being disabled.
+
+4. **Fixes and robustness improvements**  
+   Storage↔dynamic conversion, instance removal and internal queues have been hardened: slot mappings are rebuilt or adjusted to mirror ISM’s own index changes, pending-add entries for removed IDs are invalidated, lifetime heap entries use serials to avoid repeated processing of stale records, and instance tasks are dispatched via a validated handler table. Together this reduces edge-case bugs and makes large-scale instanced simulations more predictable.
 
 ## 1.10
 
