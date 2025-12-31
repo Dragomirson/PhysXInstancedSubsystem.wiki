@@ -103,7 +103,7 @@ FPhysXSpawnInstanceResult Result =
 
 A debug screenshot of TTL in action (dynamic debris converting to storage after a delay) can be referenced like this:
 
-![TTL converting dynamic debris to storage actors](Docs/Images/PhysXInstanced_1_11_TTL_ConvertToStorage.png)
+![TTL converting dynamic debris to storage actors](https://github.com/Dragomirson/PhysXInstancedSubsystem/blob/main/doc/Images/PhysXInstanced_1_11_TTL_ConvertToStorage.png)
 
 ---
 
@@ -113,7 +113,7 @@ A debug screenshot of TTL in action (dynamic debris converting to storage after 
 
 In the Details panel you can enable only the events you need:
 
-![Instance event flags on PhysXInstancedMeshActor](Docs/Images/PhysXInstanced_1_11_InstanceEventsFlags.png)
+![Instance event flags on PhysXInstancedMeshActor](https://github.com/Dragomirson/PhysXInstancedSubsystem/blob/main/doc/Images/PhysXInstanced_1_11_InstanceEventsFlags.png)
 
 Example of a C++ actor implementing events:
 
@@ -204,7 +204,7 @@ For Blueprints you can either:
 
 A screenshot of the Blueprint implementation graph can be linked as:
 
-![Blueprint implementation of PhysXInstanceEvents](Docs/Images/PhysXInstanced_1_11_BP_InstanceEvents.png)
+![Blueprint implementation of PhysXInstanceEvents](https://github.com/Dragomirson/PhysXInstancedSubsystem/blob/main/doc/Images/PhysXInstanced_1_11_BP_InstanceEvents.png)
 
 ---
 
