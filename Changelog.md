@@ -55,6 +55,192 @@ This changelog is maintained manually. New releases should be added at the top.
 4. **Fixes and robustness improvements**  
    Storage↔dynamic conversion, instance removal and internal queues have been hardened: slot mappings are rebuilt or adjusted to mirror ISM’s own index changes, pending-add entries for removed IDs are invalidated, lifetime heap entries use serials to avoid repeated processing of stale records, and instance tasks are dispatched via a validated handler table. Together this reduces edge-case bugs and makes large-scale instanced simulations more predictable.
 
+## Lifetime (TTL)
+
+You can configure default lifetime per `APhysXInstancedMeshActor` in the Details panel:
+
+![Lifetime defaults on PhysXInstancedMeshActor](doc/Images/PhysXInstanced_1_11_LifetimeDefaults.png)
+
+- **Enable Lifetime** → `bEnableLifetime`
+- **Default Life Time Seconds** → `DefaultLifeTimeSeconds`
+- **Default Lifetime Action** → `DefaultLifetimeAction` (`DisableSimulation`, `DestroyBody`, `RemoveInstance`, `ConvertToStorage`, etc.)
+
+At runtime you can apply these defaults to already registered instances:
+
+```cpp
+// Inside your custom APhysXInstancedMeshActor subclass or any game code:
+void AMyPhysXInstancedActor::ApplyLifetimeToAllInstances()
+{
+    if (UWorld* World = GetWorld())
+    {
+        if (UPhysXInstancedWorldSubsystem* Subsystem =
+            World->GetSubsystem<UPhysXInstancedWorldSubsystem>())
+        {
+            Subsystem->ApplyActorLifetimeDefaults(this);
+        }
+    }
+}
+```
+
+Per-spawn overrides are done via `FPhysXSpawnInstanceRequest`:
+
+```cpp
+FPhysXSpawnInstanceRequest Request;
+Request.ActorMode      = EPhysXInstanceActorMode::UseExplicitActor;
+Request.ExplicitActor  = this; // APhysXInstancedMeshActor*
+Request.WorldTransform = SpawnTransform;
+
+// Override lifetime for this specific instance:
+Request.bOverrideLifetime = true;
+Request.LifeTimeSeconds   = 5.0f; // die after 5 seconds
+Request.LifetimeAction    = EPhysXInstanceStopAction::ConvertToStorage;
+
+FPhysXSpawnInstanceResult Result =
+    Subsystem->SpawnPhysicsInstance(Request);
+
+// Result.InstanceID is now tracked by the TTL process.
+```
+
+A debug screenshot of TTL in action (dynamic debris converting to storage after a delay) can be referenced like this:
+
+![TTL converting dynamic debris to storage actors](Docs/Images/PhysXInstanced_1_11_TTL_ConvertToStorage.png)
+
+---
+
+## Instance events
+
+`APhysXInstancedMeshActor` exposes an `InstanceEventMask` and multicast delegates for reacting to instance lifecycle and physics events.
+
+In the Details panel you can enable only the events you need:
+
+![Instance event flags on PhysXInstancedMeshActor](Docs/Images/PhysXInstanced_1_11_InstanceEventsFlags.png)
+
+Example of a C++ actor implementing events:
+
+```cpp
+#include "Types/PhysXInstanceEvents.h"
+#include "Actors/PhysXInstancedMeshActor.h"
+#include "MyInstancedActor.generated.h"
+
+UCLASS()
+class AMyInstancedActor
+    : public APhysXInstancedMeshActor
+    , public IPhysXInstanceEvents
+{
+    GENERATED_BODY()
+
+public:
+    AMyInstancedActor();
+
+    // IPhysXInstanceEvents interface:
+    virtual void OnInstancePostRemove_Implementation(
+        FPhysXInstanceID ID,
+        EPhysXInstanceRemoveReason Reason,
+        const FTransform& WorldTransform,
+        bool bSuccess) override;
+
+    virtual void OnInstancePostConvert_Implementation(
+        FPhysXInstanceID ID,
+        bool bToStorage,
+        const FTransform& WorldTransform,
+        bool bSuccess) override;
+};
+```
+
+```cpp
+AMyInstancedActor::AMyInstancedActor()
+{
+    // Enable only the events we care about:
+    InstanceEventMask =
+          EPhysXInstanceEventFlags::PostRemove
+        | EPhysXInstanceEventFlags::PostConvert;
+}
+
+void AMyInstancedActor::OnInstancePostRemove_Implementation(
+    FPhysXInstanceID ID,
+    EPhysXInstanceRemoveReason Reason,
+    const FTransform& WorldTransform,
+    bool bSuccess)
+{
+    if (!bSuccess)
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("Failed to remove PhysX instance %u"), ID.GetNumericID());
+        return;
+    }
+
+    UE_LOG(LogTemp, Log,
+        TEXT("Instance %u removed (%s) at %s"),
+        ID.GetNumericID(),
+        *UEnum::GetValueAsString(Reason),
+        *WorldTransform.GetLocation().ToString());
+}
+
+void AMyInstancedActor::OnInstancePostConvert_Implementation(
+    FPhysXInstanceID ID,
+    bool bToStorage,
+    const FTransform& WorldTransform,
+    bool bSuccess)
+{
+    if (!bSuccess)
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("Failed to convert instance %u"), ID.GetNumericID());
+        return;
+    }
+
+    UE_LOG(LogTemp, Log,
+        TEXT("Instance %u converted %s at %s"),
+        ID.GetNumericID(),
+        bToStorage ? TEXT("to STORAGE") : TEXT("to DYNAMIC"),
+        *WorldTransform.GetLocation().ToString());
+}
+```
+
+For Blueprints you can either:
+
+- Implement `PhysXInstanceEvents` on a BP subclass of `APhysXInstancedMeshActor`, or  
+- Bind to the multicast delegates exposed on the actor.
+
+A screenshot of the Blueprint implementation graph can be linked as:
+
+![Blueprint implementation of PhysXInstanceEvents](Docs/Images/PhysXInstanced_1_11_BP_InstanceEvents.png)
+
+---
+
+## Lifetime + events combined
+
+A common pattern is to drive cleanup or VFX when TTL expires and the instance is removed or converted:
+
+```cpp
+void AMyInstancedActor::OnInstancePostRemove_Implementation(
+    FPhysXInstanceID ID,
+    EPhysXInstanceRemoveReason Reason,
+    const FTransform& WorldTransform,
+    bool bSuccess)
+{
+    if (!bSuccess)
+    {
+        return;
+    }
+
+    if (Reason == EPhysXInstanceRemoveReason::LifetimeExpired)
+    {
+        if (UWorld* World = GetWorld())
+        {
+            UGameplayStatics::SpawnEmitterAtLocation(
+                World,
+                LifetimeExpireFX,     // UParticleSystem*
+                WorldTransform,       // const FTransform&
+                true,                 // bAutoDestroy
+                EPSCPoolMethod::None, // PoolingMethod
+                true                  // bAutoActivate
+            );
+        }
+    }
+}
+```
+
 ## 1.10
 
 ### Git commit message
@@ -87,6 +273,7 @@ This changelog is maintained manually. New releases should be added at the top.
 
 3. **Queries and debug visualization**  
    New helpers like `RaycastPhysXInstanceID`, `RaycastInstanceID`, `SweepSphereInstanceID` and `OverlapSphereInstanceIDs` make it easy to find and interact with instanced bodies directly from gameplay or Blueprints. They can operate on pure PhysX, on mixed PhysX+storage, and support configurable debug modes that draw rays, sweeps and hit markers together with resolved instance IDs, which greatly simplifies tuning and debugging complex scenes.
+
 
 ---
 
