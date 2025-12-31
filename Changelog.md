@@ -21,7 +21,6 @@ This changelog is maintained manually. New releases should be added at the top.
 **Summary:** Add per-instance lifetime (TTL), instance events and process pipeline to PhysX instanced subsystem
 
 **Description:**
-- Bumped plugin `VersionName` to **1.11**.
 - Introduced a lightweight process pipeline (`FPhysXISProcessManager` + default processes) that runs add-to-scene, instance tasks, async physics compute, stop actions/CCD, transform sync and lifetime handling in well-defined phases instead of everything being hard-wired into `AsyncPhysicsStep`.
 - Extended `FPhysXInstanceData` and the spawn path with lifetime properties (`bLifetimeEnabled`, `LifetimeDuration`, `LifetimeStartSeconds`, `LifetimeAction`) plus per-spawn overrides in `FPhysXSpawnInstanceRequest`, and added per-actor defaults (`bEnableLifetime`, `DefaultLifeTimeSeconds`, `DefaultLifetimeAction`) with a BP helper `ApplyActorLifetimeDefaults()` to push those defaults into already registered instances.
 - Implemented a dedicated lifetime process backed by a small min-heap of expiration records and an adjustable per-tick budget (`MaxLifetimeExpirationsPerTick`): when TTL expires, the subsystem runs the configured `EPhysXInstanceStopAction` (disable simulation, destroy body, remove instance, convert to storage, etc.) through the same internal stop-action pipeline used by auto-stop.
